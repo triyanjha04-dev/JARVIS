@@ -1,5 +1,11 @@
 import requests
 import json
+from jarvis.llm.exceptions import (
+    LLMError,
+    LLMConnectionError,
+    LLMTimeoutError,
+    LLMResponseError
+)
 
 
 BASE_URL = "http://localhost:11434"
@@ -52,35 +58,64 @@ def stream_chat(messages, model="qwen3:4b"):
         "think": False
     }
 
-    with requests.post(
-        url,
-        json=payload,
-        stream=True,
-        timeout=120
-    ) as response:
+    try:
+        with requests.post(
+            url,
+            json=payload,
+            stream=True,
+            timeout=(5, 120)
+        ) as response:
 
-        response.raise_for_status()
+            response.raise_for_status()
 
-        for line in response.iter_lines(chunk_size=1):
+            for line in response.iter_lines(chunk_size=1):
 
-            if not line:
-                continue
+                if not line:
+                    continue
 
-            data = json.loads(line)
+                data = json.loads(line)
 
-            if "error" in data:
-                raise RuntimeError(data["error"])
+                if "error" in data:
+                    raise LLMResponseError(data["error"])
 
-            chunk = data.get("message", {}).get("content", "")
+                chunk = data.get("message", {}).get("content", "")
 
-            if chunk:
-                yield chunk
+                if chunk:
+                    yield chunk
 
-            if data.get("done"):
-                return
+                if data.get("done"):
+                    return
 
-        raise RuntimeError("Response stream ended unexpectedly")
+            raise LLMResponseError(
+                "Response stream ended unexpectedly."
+            )
 
+    except requests.exceptions.Timeout as e:
+        raise LLMTimeoutError(
+            "The model took too long to respond."
+        ) from e
+
+    except requests.exceptions.ConnectionError as e:
+        raise LLMConnectionError(
+            "Unable to connect to Ollama or connection interrupted."
+        ) from e
+
+    except requests.exceptions.HTTPError as e:
+        raise LLMResponseError(
+            f"HTTP error: {e.response.status_code}"
+        ) from e
+
+    except json.JSONDecodeError as e:
+        raise LLMResponseError(
+            "Invalid response received."
+        ) from e
+
+    except requests.exceptions.RequestException as e:
+        raise LLMResponseError(
+            "Request failed."
+        ) from e
+
+    
 if __name__ == "__main__":
 
     messages = [
@@ -100,26 +135,40 @@ if __name__ == "__main__":
 
         if user_input.lower() == "exit":
             break
+        if not user_input:
+            continue
+        pending_messages  = messages +[
+            {"role":"user","content":user_input}
+        ]
+        try:
+            reply =""
 
-        messages.append({
-            "role": "user",
-            "content": user_input
-        })
-        reply =""
+            print("JARVIS: ", end="", flush=True)
 
-        print("JARVIS: ", end="", flush=True)
+            
+
+            for chunk in stream_chat(pending_messages):
+
+                print(chunk, end="", flush=True)
+
+                reply += chunk
+
+            print()
+
+        except LLMError as e:
+
+            print(f"\nError: {e}")
+            continue
+
+        except KeyboardInterrupt:
+
+            print("\nGeneration interrupted.")
+            continue
 
         
-
-        for chunk in stream_chat(messages):
-
-            print(chunk, end="", flush=True)
-
-            reply += chunk
-
-        print()
-
-        messages.append({
-            "role": "assistant",
-            "content": reply
-        })
+        else:
+            messages.extend([
+                {"role": "user", "content": user_input},
+                {"role": "assistant", "content": reply}
+            ])
+            # Append the complete assistant response
